@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">定时发消息 (LSPosed)</string>
+    <string name="xposed_description">定时打开 QQ/微信/抖音/钉钉/企业微信 指定聊天框自动输入文字并发送（支持前台与后台静默模式）</string>
+</resources>

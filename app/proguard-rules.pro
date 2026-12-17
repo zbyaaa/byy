@@ -1,0 +1,3 @@
+-keep class com.automsg.simple.hook.** { *; }
+-keep class com.automsg.simple.model.** { *; }
+-keep class com.highcapable.yukihookapi.** { *; }

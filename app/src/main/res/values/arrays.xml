@@ -1,0 +1,9 @@
+<resources>
+    <string-array name="xposed_scope">
+        <item>com.tencent.mm</item>
+        <item>com.tencent.mobileqq</item>
+        <item>com.ss.android.ugc.aweme</item>
+        <item>com.alibaba.android.rimet</item>
+        <item>com.tencent.wework</item>
+    </string-array>
+</resources>
