@@ -25,7 +25,7 @@ object RootShellHelper {
         silent: Boolean
     ): Boolean {
         return runCatching {
-            val escaped = payloadJson.replace("'", "'"'"'")
+            val escaped = payloadJson.replace("'", "'\\''")
             val userFlag = if (userId > 0) "--user $userId" else "--user 0"
 
             // 1) 向宿主进程发送广播（若宿主已存活可立即入队）
