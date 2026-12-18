@@ -14,7 +14,6 @@ import com.google.gson.Gson
 import com.highcapable.yukihookapi.annotation.xposed.InjectYukiHookWithXposed
 import com.highcapable.yukihookapi.hook.factory.configs
 import com.highcapable.yukihookapi.hook.factory.encase
-import com.highcapable.yukihookapi.hook.log.YLog
 import com.highcapable.yukihookapi.hook.xposed.proxy.IYukiHookXposedInit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -22,26 +21,27 @@ import java.util.concurrent.atomic.AtomicBoolean
 object HookEntry : IYukiHookXposedInit {
 
     private val initialized = AtomicBoolean(false)
-    private val gson = Gson()
+    private val gson by lazy { Gson() }
 
     override fun onInit() = configs {
         debugLog {
             tag = "AutoMsgSimple"
-            isEnable = true
+            isEnable = false // 关闭常驻调试日志，降低宿主内存与 I/O 开销
         }
+        isEnableHookSharedPreferences = false
     }
 
     override fun onHook() = encase {
-        val profile = AppUiProfile.forPackage(packageName) ?: return@encase
+        if (packageName == IpcContract.MODULE_PACKAGE) return@encase
         if (processName != packageName) return@encase
 
         onAppLifecycle {
             onCreate {
                 if (!initialized.compareAndSet(false, true)) return@onCreate
                 val app: Application = this
-                val runner = UiAutomationRunner(packageName, profile)
+                val runner by lazy { UiAutomationRunner(packageName, AppUiProfile.forPackage(packageName)) }
+                var hasEverQueued = false
 
-                // 1) 注册动态广播，接收来自模块的定时发送指令
                 val receiver = object : BroadcastReceiver() {
                     override fun onReceive(context: Context, intent: Intent) {
                         if (intent.action != IpcContract.ACTION_EXECUTE_UI_SEND) return
@@ -50,6 +50,7 @@ object HookEntry : IYukiHookXposedInit {
                         val payload = runCatching {
                             gson.fromJson(json, DispatchTaskPayload::class.java)
                         }.getOrNull() ?: return
+                        hasEverQueued = true
                         runner.enqueueTask(payload)
                     }
                 }
@@ -61,17 +62,24 @@ object HookEntry : IYukiHookXposedInit {
                     app.registerReceiver(receiver, filter)
                 }
 
-                // 2) 监听宿主所有 Activity 生命周期：
-                //    - 若通过冷启动 Intent 携带了任务，直接入队
-                //    - 每次 onActivityResumed 驱动 UI 状态机（点开好友 -> 输入文字 -> 点发送）
                 app.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
                     override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
-                        extractPayloadFromIntent(activity.intent)?.let { runner.enqueueTask(it) }
+                        extractPayloadFromIntent(activity.intent)?.let {
+                            hasEverQueued = true
+                            runner.enqueueTask(it)
+                        }
                     }
 
                     override fun onActivityResumed(activity: Activity) {
-                        extractPayloadFromIntent(activity.intent)?.let { runner.enqueueTask(it) }
-                        runner.onActivityResumed(activity)
+                        val extraPayload = extractPayloadFromIntent(activity.intent)
+                        if (extraPayload != null) {
+                            hasEverQueued = true
+                            runner.enqueueTask(extraPayload)
+                        }
+                        // 无待发任务时零开销直接返回
+                        if (hasEverQueued) {
+                            runner.onActivityResumed(activity)
+                        }
                     }
 
                     override fun onActivityStarted(activity: Activity) {}
@@ -80,17 +88,14 @@ object HookEntry : IYukiHookXposedInit {
                     override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
                     override fun onActivityDestroyed(activity: Activity) {}
                 })
-
-                YLog.info(msg = "[AutoMsgSimple] Hooked $packageName UI runner successfully")
             }
         }
     }
 
     private fun extractPayloadFromIntent(intent: Intent?): DispatchTaskPayload? {
-        if (intent == null) return null
+        if (intent == null || !intent.hasExtra(IpcContract.EXTRA_PAYLOAD_JSON)) return null
         if (intent.getStringExtra(IpcContract.EXTRA_TOKEN) != IpcContract.SHARED_TOKEN) return null
         val json = intent.getStringExtra(IpcContract.EXTRA_PAYLOAD_JSON) ?: return null
-        // 消费后清除，避免重复触发
         intent.removeExtra(IpcContract.EXTRA_PAYLOAD_JSON)
         return runCatching { gson.fromJson(json, DispatchTaskPayload::class.java) }.getOrNull()
     }

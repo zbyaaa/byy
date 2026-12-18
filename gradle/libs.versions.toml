@@ -30,7 +30,6 @@ androidx-room-compiler = { group = "androidx.room", name = "room-compiler", vers
 gson = { group = "com.google.code.gson", name = "gson", version.ref = "gson" }
 kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "coroutines" }
 
-# LSPosed / YukiHookAPI
 xposed-api = { group = "de.robv.android.xposed", name = "api", version.ref = "xposedApi" }
 yukihook-api = { group = "com.highcapable.yukihookapi", name = "api", version.ref = "yukiHook" }
 yukihook-ksp = { group = "com.highcapable.yukihookapi", name = "ksp-xposed", version.ref = "yukiHook" }

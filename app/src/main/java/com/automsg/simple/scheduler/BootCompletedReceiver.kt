@@ -15,9 +15,9 @@ class BootCompletedReceiver : BroadcastReceiver() {
         val pending = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                App.instance.db.taskDao().getEnabled().forEach {
-                    TaskAlarmScheduler.schedule(context, it)
-                }
+                val enabled = App.instance.db.taskDao().getEnabled()
+                enabled.forEach { TaskAlarmScheduler.schedule(context, it) }
+                RootShellHelper.syncTasksForKsuDaemon(enabled)
             } finally {
                 pending.finish()
             }

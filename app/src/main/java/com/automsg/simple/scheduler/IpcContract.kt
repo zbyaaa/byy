@@ -2,10 +2,10 @@ package com.automsg.simple.scheduler
 
 object IpcContract {
     const val MODULE_PACKAGE = "com.automsg.simple"
+    const val ACTION_TRIGGER_TASK = "com.automsg.simple.ACTION_TRIGGER_TASK"
     const val ACTION_EXECUTE_UI_SEND = "com.automsg.simple.ACTION_EXECUTE_UI_SEND"
     const val ACTION_TASK_RESULT = "com.automsg.simple.ACTION_TASK_RESULT"
 
-    // 启动目标 App 时附带的 Intent Extra，即使宿主刚被冷启动也能直接读取待发送任务
     const val EXTRA_PAYLOAD_JSON = "ams_payload_json"
     const val EXTRA_SILENT_MODE = "ams_silent_mode"
     const val EXTRA_TOKEN = "ams_token"

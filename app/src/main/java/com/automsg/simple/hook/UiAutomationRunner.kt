@@ -5,8 +5,11 @@ import android.content.Context
 import android.content.Intent
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.widget.AdapterView
 import android.widget.EditText
 import android.widget.TextView
 import com.automsg.simple.model.DispatchTaskPayload
@@ -17,12 +20,11 @@ import java.lang.ref.WeakReference
 import java.util.ArrayDeque
 
 /**
- * 宿主进程内的 UI 自动操作状态机：
- * 1. 收到任务队列后，按顺序处理每个目标联系人/群聊名称；
- * 2. 在当前 Activity 的 View 树中：
- *    - 若尚未进入对应聊天框：查找文本匹配目标好友/群聊名称的会话条目并点击打开；
- *    - 若已进入聊天框（存在可见 EditText 输入框）：自动键入文字，短暂延迟后点击「发送」按钮；
- * 3. 若配置为 BACKGROUND_SILENT 模式：在操作过程中保持窗口静默并在完成后自动退回后台 (moveTaskToBack)。
+ * 修复版 UI 自动化执行器：
+ * 1. 解决微信 (NoMeasuredTextView) / QQ (SingleLineTextView) / 抖音等非标准 TextView 无法读取联系人/群聊名的问题：
+ *    同时读取 TextView.text、contentDescription、反射 getText() 与 AccessibilityNodeInfo。
+ * 2. 解决 ListView / RecyclerView 点击无效问题：
+ *    命中 AdapterView (ListView) 时优先调用 performItemClick，同时支持模拟中心坐标触摸点击 (MotionEvent)。
  */
 class UiAutomationRunner(
     private val packageName: String,
@@ -35,10 +37,10 @@ class UiAutomationRunner(
     private var activeTarget: String? = null
     private var lastActivityRef: WeakReference<Activity>? = null
     private var retryCount = 0
+    private var clickedTargetRecently = false
 
     fun enqueueTask(payload: DispatchTaskPayload) {
         mainHandler.post {
-            // 避免同一 taskId 重复入队（广播 + startActivity 双通道兜底时去重）
             if (currentTask?.taskId == payload.taskId && activeTarget != null) return@post
 
             currentTask = payload
@@ -46,6 +48,7 @@ class UiAutomationRunner(
             payload.targetNames.forEach { pendingTargets.addLast(it) }
             activeTarget = pendingTargets.pollFirst()
             retryCount = 0
+            clickedTargetRecently = false
 
             YLog.info(msg = "[AutoMsgSimple] Enqueued task #${payload.taskId} (${payload.runMode}), targets=${payload.targetNames}")
             lastActivityRef?.get()?.let { activity ->
@@ -60,21 +63,11 @@ class UiAutomationRunner(
         lastActivityRef = WeakReference(activity)
         val task = currentTask ?: return
         if (activeTarget == null) return
-
-        // 后台静默模式：降低视觉打扰，让窗口透明且不拦截触摸
-        if (task.runMode == RunMode.BACKGROUND_SILENT) {
-            runCatching {
-                activity.window?.decorView?.alpha = 0.01f
-            }
-        }
-
         scheduleStep(activity, delayMs = 800L)
     }
 
     private fun scheduleStep(activity: Activity, delayMs: Long) {
-        mainHandler.postDelayed({
-            executeStep(activity)
-        }, delayMs)
+        mainHandler.postDelayed({ executeStep(activity) }, delayMs)
     }
 
     private fun executeStep(activity: Activity) {
@@ -83,28 +76,28 @@ class UiAutomationRunner(
         if (activity.isFinishing || activity.isDestroyed) return
 
         val root = activity.window?.decorView ?: return
-
-        // 检查是否已在目标聊天框（聊天标题含目标名称，且存在聊天输入框）
         val inputBox = findChatInputBox(root)
-        val isInTargetChat = inputBox != null && containsVisibleText(root, targetName)
+        val headerMatches = containsVisibleText(root, targetName)
 
-        if (isInTargetChat && inputBox != null) {
+        // 若已进入聊天页（存在底部输入框，且顶部标题匹配或刚刚点击了目标会话）
+        if (inputBox != null && (headerMatches || clickedTargetRecently)) {
+            clickedTargetRecently = false
             performTypeAndSend(activity, root, inputBox, task, targetName)
             return
         }
 
-        // 若不在目标聊天框，尝试在当前列表（消息列表 / 通讯录）点击该好友/群聊条目
-        val targetRow = findClickableItemByText(root, targetName)
-        if (targetRow != null) {
-            YLog.info(msg = "[AutoMsgSimple] Clicking conversation item: $targetName")
-            targetRow.performClick()
+        // 在当前消息列表中查找匹配联系人/群聊名称的任意 View（兼容微信 NoMeasuredTextView 等自定义控件）
+        val matchedView = findViewMatchingText(root, targetName)
+        if (matchedView != null) {
+            YLog.info(msg = "[AutoMsgSimple] Found target view for [$targetName]: ${matchedView.javaClass.name}")
+            smartClick(matchedView, root)
+            clickedTargetRecently = true
             retryCount = 0
-            // 点击后等待聊天界面加载完成再继续执行输入与发送
-            scheduleStep(activity, delayMs = 900L)
+            scheduleStep(activity, delayMs = 1000L)
             return
         }
 
-        // 若当前在别人的聊天框，尝试返回上一页回到消息列表
+        // 如果当前停留在其他人的聊天窗口，先返回消息列表
         if (inputBox != null && retryCount == 0) {
             retryCount++
             @Suppress("DEPRECATION")
@@ -113,17 +106,16 @@ class UiAutomationRunner(
             return
         }
 
-        // 有限次重试，避免死循环
         retryCount++
-        if (retryCount <= 5) {
-            scheduleStep(activity, delayMs = 1000L)
+        if (retryCount <= 6) {
+            scheduleStep(activity, delayMs = 900L)
         } else {
             reportResult(
                 context = activity.applicationContext,
                 task = task,
                 targetName = targetName,
                 success = false,
-                detail = "未在当前界面找到【$targetName】的聊天入口，请确认好友/群聊在消息列表中可见"
+                detail = "重试 6 次仍未在当前界面找到【$targetName】，请确认该好友/群聊在消息列表首页可见且名称准确"
             )
             advanceToNextTarget(activity, task)
         }
@@ -146,18 +138,18 @@ class UiAutomationRunner(
             return
         }
 
-        // 等待输入框内容变更后「发送」按钮渲染出来
         mainHandler.postDelayed({
             val sendBtn = findSendButton(root)
             if (sendBtn != null) {
-                sendBtn.performClick()
-                YLog.info(msg = "[AutoMsgSimple] Clicked Send button for $targetName")
+                if (!sendBtn.performClick()) {
+                    dispatchTouchClick(sendBtn)
+                }
                 reportResult(
                     context = activity.applicationContext,
                     task = task,
                     targetName = targetName,
                     success = true,
-                    detail = "已自动输入文字并点击发送"
+                    detail = "已自动打开聊天框、输入文字并点击发送"
                 )
             } else {
                 reportResult(
@@ -165,43 +157,130 @@ class UiAutomationRunner(
                     task = task,
                     targetName = targetName,
                     success = false,
-                    detail = "已键入文字，但未找到「发送」按钮"
+                    detail = "已键入文字，但未定位到「发送」按钮"
                 )
             }
             advanceToNextTarget(activity, task)
-        }, 450L)
+        }, 500L)
     }
 
     private fun advanceToNextTarget(activity: Activity, task: DispatchTaskPayload) {
         retryCount = 0
+        clickedTargetRecently = false
         val next = pendingTargets.pollFirst()
         if (next != null) {
             activeTarget = next
-            // 返回消息列表准备打开下一个好友/群聊
             @Suppress("DEPRECATION")
             activity.onBackPressed()
-            scheduleStep(activity, delayMs = 1500L)
+            scheduleStep(activity, delayMs = 1300L)
         } else {
-            // 全部目标发送完成
             activeTarget = null
             currentTask = null
             if (task.runMode == RunMode.BACKGROUND_SILENT) {
-                runCatching {
-                    activity.window?.decorView?.alpha = 1f
-                    activity.moveTaskToBack(true)
+                mainHandler.postDelayed({
+                    runCatching { activity.moveTaskToBack(true) }
+                }, 400L)
+            }
+        }
+    }
+
+    /**
+     * 通用文本提取：兼容标准 TextView、微信 NoMeasuredTextView、QQ SingleLineTextView 与无障碍节点文本
+     */
+    private fun extractAllText(v: View): String {
+        val parts = mutableListOf<String>()
+        if (v is TextView) {
+            v.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { parts.add(it) }
+        } else {
+            // 反射调用非 TextView 子类的 getText()（如微信 NoMeasuredTextView）
+            runCatching {
+                val m = v.javaClass.getMethod("getText")
+                val res = m.invoke(v)
+                res?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { parts.add(it) }
+            }
+        }
+        v.contentDescription?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { parts.add(it) }
+
+        if (parts.isEmpty()) {
+            runCatching {
+                val info = v.createAccessibilityNodeInfo()
+                info?.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { parts.add(it) }
+                info?.contentDescription?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { parts.add(it) }
+            }
+        }
+        return parts.joinToString(" ")
+    }
+
+    private fun findViewMatchingText(root: View, keyword: String): View? {
+        var exactMatch: View? = null
+        var containsMatch: View? = null
+        traverse(root) { v ->
+            if (exactMatch != null || !v.isShown || v is EditText) return@traverse
+            val txt = extractAllText(v)
+            if (txt.isEmpty()) return@traverse
+            if (txt == keyword) {
+                exactMatch = v
+            } else if (containsMatch == null && txt.contains(keyword)) {
+                containsMatch = v
+            }
+        }
+        return exactMatch ?: containsMatch
+    }
+
+    private fun containsVisibleText(root: View, keyword: String): Boolean {
+        return findViewMatchingText(root, keyword) != null
+    }
+
+    /**
+     * 智能点击：
+     * 1. 若位于 ListView (AdapterView) 内，调用 performItemClick 触发列表项打开事件（微信主列表必需）；
+     * 2. 否则向上查找可点击父容器调用 performClick()；
+     * 3. 若均未消费，向该 View 中心派发真实 MotionEvent DOWN/UP 事件。
+     */
+    private fun smartClick(target: View, root: View) {
+        var curr: View? = target
+        while (curr != null && curr != root) {
+            val parent = curr.parent
+            if (parent is AdapterView<*>) {
+                val pos = parent.getPositionForView(curr)
+                if (pos != AdapterView.INVALID_POSITION) {
+                    val id = parent.getItemIdAtPosition(pos)
+                    val handled = runCatching { parent.performItemClick(curr, pos, id) }.getOrDefault(false)
+                    if (handled) return
                 }
             }
+            curr = parent as? View
+        }
+
+        var clickable: View? = target
+        while (clickable != null && !clickable.isClickable) {
+            clickable = clickable.parent as? View
+        }
+        if (clickable != null && clickable.isClickable && clickable.performClick()) {
+            return
+        }
+        dispatchTouchClick(target)
+    }
+
+    private fun dispatchTouchClick(view: View) {
+        runCatching {
+            val now = SystemClock.uptimeMillis()
+            val cx = view.width / 2f
+            val cy = view.height / 2f
+            val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, cx, cy, 0)
+            val up = MotionEvent.obtain(now, now + 45L, MotionEvent.ACTION_UP, cx, cy, 0)
+            view.dispatchTouchEvent(down)
+            view.dispatchTouchEvent(up)
+            down.recycle()
+            up.recycle()
         }
     }
 
     private fun findChatInputBox(root: View): EditText? {
         val candidates = mutableListOf<EditText>()
         traverse(root) { v ->
-            if (v is EditText && v.isShown && v.isEnabled) {
-                candidates.add(v)
-            }
+            if (v is EditText && v.isShown && v.isEnabled) candidates.add(v)
         }
-        // 聊天输入框通常位于屏幕下半区（排除顶部搜索栏）
         return candidates.maxByOrNull { v ->
             val loc = IntArray(2)
             v.getLocationOnScreen(loc)
@@ -213,45 +292,18 @@ class UiAutomationRunner(
         var found: View? = null
         traverse(root) { v ->
             if (found != null || !v.isShown || !v.isEnabled) return@traverse
-            val text = (v as? TextView)?.text?.toString()?.trim().orEmpty()
-            val desc = v.contentDescription?.toString()?.trim().orEmpty()
-            val textMatched = profile.sendButtonTexts.any { it.equals(text, ignoreCase = true) }
-            val descMatched = profile.sendButtonDescHints.any { it.equals(desc, ignoreCase = true) }
-            if ((textMatched || descMatched) && (v.isClickable || (v.parent as? View)?.isClickable == true)) {
+            val txt = extractAllText(v)
+            val matchedText = profile.sendButtonTexts.any { it.equals(txt, ignoreCase = true) } ||
+                profile.sendButtonDescHints.any { it.equals(txt, ignoreCase = true) }
+            val matchedId = if (v.id != View.NO_ID) {
+                runCatching {
+                    val name = v.resources.getResourceEntryName(v.id).lowercase()
+                    name.contains("btn_send") || name == "send" || name.endsWith("_send")
+                }.getOrDefault(false)
+            } else false
+
+            if ((matchedText || matchedId) && (v.isClickable || (v.parent as? View)?.isClickable == true)) {
                 found = if (v.isClickable) v else (v.parent as? View)
-            }
-        }
-        return found
-    }
-
-    private fun findClickableItemByText(root: View, keyword: String): View? {
-        var match: View? = null
-        traverse(root) { v ->
-            if (match != null || !v.isShown) return@traverse
-            if (v is TextView && v !is EditText) {
-                val txt = v.text?.toString()?.trim().orEmpty()
-                if (txt == keyword || txt.contains(keyword)) {
-                    var p: View? = v
-                    while (p != null && !p.isClickable) {
-                        p = p.parent as? View
-                    }
-                    if (p != null && p.isClickable) {
-                        match = p
-                    }
-                }
-            }
-        }
-        return match
-    }
-
-    private fun containsVisibleText(root: View, keyword: String): Boolean {
-        var found = false
-        traverse(root) { v ->
-            if (!found && v.isShown && v is TextView && v !is EditText) {
-                val txt = v.text?.toString()?.trim().orEmpty()
-                if (txt == keyword || txt.contains(keyword)) {
-                    found = true
-                }
             }
         }
         return found

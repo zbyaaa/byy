@@ -20,7 +20,7 @@ class ResultReportReceiver : BroadcastReceiver() {
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 val pkg = intent.getStringExtra(IpcContract.EXTRA_PACKAGE_NAME) ?: return@launch
-                val app = TargetApp.fromPackage(pkg) ?: return@launch
+                val app = TargetApp.fromPackage(pkg) ?: TargetApp.WECHAT
                 val runMode = runCatching {
                     RunMode.valueOf(intent.getStringExtra(IpcContract.EXTRA_RUN_MODE) ?: RunMode.FOREGROUND.name)
                 }.getOrDefault(RunMode.FOREGROUND)

@@ -1,11 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- 仅保留最精简的精确定时与开机恢复权限 -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
-    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <uses-permission android:name="android.permission.WAKE_LOCK" />
-    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- 强制移除所有联网与网络状态权限（防止任何依赖库自动合并） -->
+    <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" tools:node="remove" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" tools:node="remove" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" tools:node="remove" />
 
     <queries>
         <package android:name="com.tencent.mm" />
@@ -17,12 +23,11 @@
 
     <application
         android:name=".App"
-        android:allowBackup="true"
+        android:allowBackup="false"
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.AutoMsgSimple">
 
-        <!-- LSPosed 模块声明 -->
         <meta-data android:name="xposedmodule" android:value="true" />
         <meta-data android:name="xposeddescription" android:value="@string/xposed_description" />
         <meta-data android:name="xposedminversion" android:value="82" />
@@ -38,12 +43,14 @@
             </intent-filter>
         </activity>
 
-        <!-- 定时任务触发器 -->
         <receiver
             android:name=".scheduler.ScheduleTriggerReceiver"
-            android:exported="false" />
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.automsg.simple.ACTION_TRIGGER_TASK" />
+            </intent-filter>
+        </receiver>
 
-        <!-- 开机自动恢复所有已启用定时任务 -->
         <receiver
             android:name=".scheduler.BootCompletedReceiver"
             android:exported="true">
@@ -53,7 +60,6 @@
             </intent-filter>
         </receiver>
 
-        <!-- 接收目标 App 发送完成后的状态回执 -->
         <receiver
             android:name=".scheduler.ResultReportReceiver"
             android:exported="true">

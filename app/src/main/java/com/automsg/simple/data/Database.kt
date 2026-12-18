@@ -25,11 +25,17 @@ import kotlinx.coroutines.flow.Flow
 data class TaskEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
     val targetApp: TargetApp,
-    val targetNames: List<String>, // 一个或多个好友备注名/昵称/群聊名称
-    val messageText: String,       // 要发送的文字或表情字符
+    val targetNames: List<String>,
+    val messageText: String,
     val triggerTimeMillis: Long,
+    val hour: Int = 9,
+    val minute: Int = 0,
     val repeatMode: RepeatMode = RepeatMode.ONCE,
+    val customDays: List<Int> = emptyList(),
     val runMode: RunMode = RunMode.FOREGROUND,
+    val cloneIndex: Int = 0,
+    val cloneUserId: Int = 0,
+    val clonePackageOverride: String = "",
     val enabled: Boolean = true
 )
 
@@ -52,7 +58,8 @@ class DbConverters {
     @TypeConverter fun toApp(v: String) = TargetApp.valueOf(v)
 
     @TypeConverter fun fromRepeat(v: RepeatMode) = v.name
-    @TypeConverter fun toRepeat(v: String) = RepeatMode.valueOf(v)
+    @TypeConverter fun toRepeat(v: String): RepeatMode =
+        runCatching { RepeatMode.valueOf(v) }.getOrDefault(RepeatMode.ONCE)
 
     @TypeConverter fun fromRunMode(v: RunMode) = v.name
     @TypeConverter fun toRunMode(v: String) = RunMode.valueOf(v)
@@ -61,6 +68,12 @@ class DbConverters {
     @TypeConverter fun toStringList(json: String): List<String> {
         val type = object : TypeToken<List<String>>() {}.type
         return runCatching { gson.fromJson<List<String>>(json, type) }.getOrNull().orEmpty()
+    }
+
+    @TypeConverter fun fromIntList(list: List<Int>): String = gson.toJson(list)
+    @TypeConverter fun toIntList(json: String): List<Int> {
+        val type = object : TypeToken<List<Int>>() {}.type
+        return runCatching { gson.fromJson<List<Int>>(json, type) }.getOrNull().orEmpty()
     }
 }
 
@@ -97,7 +110,7 @@ interface LogDao {
     suspend fun clear()
 }
 
-@Database(entities = [TaskEntity::class, LogEntity::class], version = 1, exportSchema = false)
+@Database(entities = [TaskEntity::class, LogEntity::class], version = 2, exportSchema = false)
 @TypeConverters(DbConverters::class)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun taskDao(): TaskDao
@@ -112,7 +125,10 @@ abstract class AppDatabase : RoomDatabase() {
                     context.applicationContext,
                     AppDatabase::class.java,
                     "auto_msg_simple.db"
-                ).build().also { INSTANCE = it }
+                )
+                    .fallbackToDestructiveMigration()
+                    .build()
+                    .also { INSTANCE = it }
             }
     }
 }
